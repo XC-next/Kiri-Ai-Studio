@@ -11,12 +11,15 @@ import {
   ApiLogRecord,
   ChatMessage,
   ChatSession,
+  CloudStorageStatus,
   CreateToolTab,
   GenerationRecord,
   Language,
+  MediaVaultFile,
   NavTab,
   PaymentOrder,
   PersonaType,
+  PlanType,
   ProjectItem,
   StudioModelConfig,
   StudioPlanConfig,
@@ -78,6 +81,8 @@ interface StudioContextValue {
   generations: GenerationRecord[];
   apiLogs: ApiLogRecord[];
   payments: PaymentOrder[];
+  vaultFiles: MediaVaultFile[];
+  storageStatus: CloudStorageStatus | null;
   models: StudioModelConfig[];
   providers: StudioProviderConfig[];
   plans: StudioPlanConfig[];
@@ -158,6 +163,18 @@ interface StudioContextValue {
     paymentMethod: PaymentOrder['paymentMethod'];
     referenceCode?: string;
   }) => Promise<void>;
+  createKhqrCheckout: (planId: PaymentOrder['planId']) => Promise<{
+    order: PaymentOrder;
+    khqrWebhookConfigured: boolean;
+  }>;
+  pollPaymentStatus: (orderId: string) => Promise<PaymentOrder | null>;
+  refreshStorageVault: () => Promise<void>;
+  uploadToCloudVault: (
+    file: File,
+    onProgress?: (pct: number) => void
+  ) => Promise<MediaVaultFile>;
+  getVaultFileUrl: (fileId: string, download?: boolean) => Promise<string>;
+  deleteVaultFile: (fileId: string) => Promise<void>;
   // Admin mutations
   adminUpdateUser: (
     targetUid: string,
@@ -165,6 +182,7 @@ interface StudioContextValue {
   ) => Promise<void>;
   adminSetAdminRole: (targetUser: UserProfile, makeAdmin: boolean) => Promise<void>;
   adminReviewPayment: (order: PaymentOrder, decision: 'approved' | 'rejected') => Promise<void>;
+  adminSimulateKhqrPayment: (order: PaymentOrder) => Promise<void>;
   adminSaveStudioConfig: (
     id: 'models' | 'providers' | 'plans' | 'settings',
     payload: { items?: unknown[]; settingsMap?: Record<string, unknown> }
@@ -222,6 +240,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [generations, setGenerations] = useState<GenerationRecord[]>([]);
   const [apiLogs, setApiLogs] = useState<ApiLogRecord[]>([]);
   const [payments, setPayments] = useState<PaymentOrder[]>([]);
+  const [vaultFiles, setVaultFiles] = useState<MediaVaultFile[]>([]);
+  const [storageStatus, setStorageStatus] = useState<CloudStorageStatus | null>(null);
 
   const [models, setModels] = useState<StudioModelConfig[]>(DEFAULT_MODELS);
   const [providers, setProviders] = useState<StudioProviderConfig[]>(DEFAULT_PROVIDERS);
@@ -353,6 +373,22 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setPlans(data.config.plans || DEFAULT_PLANS);
       setPlatformSettings(data.config.settings || DEFAULT_PLATFORM_SETTINGS);
     }
+
+    try {
+      const [statusRes, filesRes] = await Promise.all([
+        fetch('/api/studio/storage/status', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/studio/storage/files', { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
+      if (statusRes.ok) {
+        setStorageStatus((await statusRes.json()) as CloudStorageStatus);
+      }
+      if (filesRes.ok) {
+        const filesData = (await filesRes.json()) as { files?: MediaVaultFile[] };
+        setVaultFiles(filesData.files || []);
+      }
+    } catch {
+      // Storage metadata optional
+    }
   }, []);
 
   const loadAdminOverview = useCallback(async (token: string) => {
@@ -472,6 +508,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setGenerations([]);
     setApiLogs([]);
     setPayments([]);
+    setVaultFiles([]);
+    setStorageStatus(null);
     setTelegramState((prev) => ({ ...prev, verifiedToken: null }));
     setActiveTab('home');
   }, [setActiveTab]);
@@ -894,6 +932,166 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [apiToken, userProfile]
   );
 
+  const createKhqrCheckout = useCallback(
+    async (planId: PaymentOrder['planId']) => {
+      if (!apiToken || !userProfile) throw new Error('Sign in required.');
+      const res = await fetch('/api/studio/payments/khqr/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiToken}`,
+        },
+        body: JSON.stringify({ planId }),
+      });
+      const data = (await res.json()) as {
+        order?: PaymentOrder;
+        khqrWebhookConfigured?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.order) throw new Error(data.error || 'Unable to generate KHQR.');
+      setPayments((prev) => [data.order!, ...prev]);
+      return {
+        order: data.order,
+        khqrWebhookConfigured: Boolean(data.khqrWebhookConfigured),
+      };
+    },
+    [apiToken, userProfile]
+  );
+
+  const pollPaymentStatus = useCallback(
+    async (orderId: string): Promise<PaymentOrder | null> => {
+      if (!apiToken) return null;
+      const res = await fetch(`/api/studio/payments/${encodeURIComponent(orderId)}/status`, {
+        headers: { Authorization: `Bearer ${apiToken}` },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        order: PaymentOrder;
+        credits: number;
+        plan: PlanType;
+      };
+      setPayments((prev) => prev.map((p) => (p.id === orderId ? data.order : p)));
+      if (data.order.status === 'approved') {
+        setUserProfile((prev) =>
+          prev ? { ...prev, credits: data.credits, plan: data.plan } : prev
+        );
+      }
+      return data.order;
+    },
+    [apiToken]
+  );
+
+  const refreshStorageVault = useCallback(async () => {
+    if (!apiToken) return;
+    const [statusRes, filesRes] = await Promise.all([
+      fetch('/api/studio/storage/status', { headers: { Authorization: `Bearer ${apiToken}` } }),
+      fetch('/api/studio/storage/files', { headers: { Authorization: `Bearer ${apiToken}` } }),
+    ]);
+    if (statusRes.ok) {
+      setStorageStatus((await statusRes.json()) as CloudStorageStatus);
+    }
+    if (filesRes.ok) {
+      const data = (await filesRes.json()) as { files?: MediaVaultFile[] };
+      setVaultFiles(data.files || []);
+    }
+  }, [apiToken]);
+
+  const uploadToCloudVault = useCallback(
+    async (file: File, onProgress?: (pct: number) => void): Promise<MediaVaultFile> => {
+      if (!apiToken || !userProfile) throw new Error('Sign in required.');
+      const contentType = file.type || 'application/octet-stream';
+      const initRes = await fetch('/api/studio/storage/upload-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiToken}`,
+        },
+        body: JSON.stringify({
+          fileName: file.name,
+          contentType,
+          sizeBytes: file.size,
+        }),
+      });
+      const initData = (await initRes.json()) as {
+        mode?: 'r2-presigned' | 'local-fallback';
+        file?: MediaVaultFile;
+        uploadUrl?: string;
+        requiredHeaders?: Record<string, string>;
+        error?: string;
+      };
+      if (!initRes.ok || !initData.file || !initData.uploadUrl) {
+        throw new Error(initData.error || 'Unable to initiate upload.');
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', initData.uploadUrl!);
+        if (initData.mode === 'local-fallback') {
+          xhr.setRequestHeader('Authorization', `Bearer ${apiToken}`);
+        }
+        xhr.setRequestHeader('Content-Type', contentType);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && onProgress) {
+            onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`Upload failed (HTTP ${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error during media upload.'));
+        xhr.send(file);
+      });
+
+      const completeRes = await fetch(
+        `/api/studio/storage/${encodeURIComponent(initData.file.id)}/complete`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiToken}` },
+        }
+      );
+      const completeData = (await completeRes.json()) as { file?: MediaVaultFile; error?: string };
+      if (!completeRes.ok || !completeData.file) {
+        throw new Error(completeData.error || 'Failed to finalize upload.');
+      }
+      if (onProgress) onProgress(100);
+      setVaultFiles((prev) => [completeData.file!, ...prev.filter((f) => f.id !== completeData.file!.id)]);
+      return completeData.file;
+    },
+    [apiToken, userProfile]
+  );
+
+  const getVaultFileUrl = useCallback(
+    async (fileId: string, download = false): Promise<string> => {
+      if (!apiToken) throw new Error('Sign in required.');
+      const res = await fetch(
+        `/api/studio/storage/${encodeURIComponent(fileId)}/url${download ? '?download=1' : ''}`,
+        { headers: { Authorization: `Bearer ${apiToken}` } }
+      );
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) throw new Error(data.error || 'Unable to generate media URL.');
+      return data.url;
+    },
+    [apiToken]
+  );
+
+  const deleteVaultFile = useCallback(
+    async (fileId: string) => {
+      if (!apiToken) return;
+      const res = await fetch(`/api/studio/storage/${encodeURIComponent(fileId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${apiToken}` },
+      });
+      if (res.ok) {
+        setVaultFiles((prev) => prev.filter((f) => f.id !== fileId));
+      }
+    },
+    [apiToken]
+  );
+
   const adminUpdateUser = useCallback(
     async (
       targetUid: string,
@@ -938,6 +1136,24 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             Authorization: `Bearer ${apiToken}`,
           },
           body: JSON.stringify({ decision }),
+        }
+      );
+      if (res.ok) {
+        await loadAdminOverview(apiToken);
+        await loadStudioBootstrap(apiToken);
+      }
+    },
+    [apiToken, loadAdminOverview, loadStudioBootstrap]
+  );
+
+  const adminSimulateKhqrPayment = useCallback(
+    async (order: PaymentOrder) => {
+      if (!apiToken) return;
+      const res = await fetch(
+        `/api/studio/admin/payments/${encodeURIComponent(order.id)}/simulate-khqr`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiToken}` },
         }
       );
       if (res.ok) {
@@ -1054,6 +1270,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     generations: effectiveGenerations,
     apiLogs: effectiveApiLogs,
     payments,
+    vaultFiles,
+    storageStatus,
     models,
     providers,
     plans,
@@ -1076,9 +1294,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     recordGenerationAndLog,
     logApiCallOnly,
     submitPaymentOrder,
+    createKhqrCheckout,
+    pollPaymentStatus,
+    refreshStorageVault,
+    uploadToCloudVault,
+    getVaultFileUrl,
+    deleteVaultFile,
     adminUpdateUser,
     adminSetAdminRole,
     adminReviewPayment,
+    adminSimulateKhqrPayment,
     adminSaveStudioConfig,
     adminCreateCredential,
     adminRevokeCredential,

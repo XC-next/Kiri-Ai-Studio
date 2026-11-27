@@ -20,6 +20,15 @@ const defaultAllowedFileMimeTypes = [
   'image/png',
   'image/webp',
   'image/gif',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/webm',
+  'audio/aac',
+  'audio/flac',
   'video/mp4',
   'video/webm',
   'video/quicktime',
@@ -31,6 +40,11 @@ const defaultAllowedFileMimeTypes = [
 const allowedFileMimeTypes = process.env.ALLOWED_FILE_MIME_TYPES
   ? process.env.ALLOWED_FILE_MIME_TYPES.split(',').map((type) => type.trim()).filter(Boolean)
   : defaultAllowedFileMimeTypes;
+
+const r2AccountId = (process.env.R2_ACCOUNT_ID || '').trim();
+const resolvedS3Endpoint =
+  process.env.S3_ENDPOINT ||
+  (r2AccountId ? `https://${r2AccountId}.r2.cloudflarestorage.com` : undefined);
 
 const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -45,11 +59,13 @@ const env = {
   dbIdleTimeoutMs: toNumber(process.env.DB_IDLE_TIMEOUT_MS, 30 * 1000),
   dbConnectionTimeoutMs: toNumber(process.env.DB_CONNECTION_TIMEOUT_MS, 5 * 1000),
   dbSsl: toBoolean(process.env.DB_SSL),
-  storageBucket: process.env.S3_BUCKET || '',
-  storageRegion: process.env.S3_REGION || process.env.AWS_REGION || '',
-  storageEndpoint: process.env.S3_ENDPOINT || undefined,
-  storageAccessKeyId: process.env.S3_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID || '',
-  storageSecretAccessKey: process.env.S3_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY || '',
+  r2AccountId,
+  r2PublicUrl: (process.env.R2_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
+  storageBucket: process.env.R2_BUCKET || process.env.S3_BUCKET || '',
+  storageRegion: process.env.S3_REGION || (r2AccountId ? 'auto' : process.env.AWS_REGION || ''),
+  storageEndpoint: resolvedS3Endpoint,
+  storageAccessKeyId: process.env.R2_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID || '',
+  storageSecretAccessKey: process.env.R2_SECRET_ACCESS_KEY || process.env.S3_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY || '',
   storageForcePathStyle: toBoolean(process.env.S3_FORCE_PATH_STYLE),
   storageUploadExpiresSeconds: toNumber(process.env.STORAGE_UPLOAD_EXPIRES_SECONDS, 15 * 60),
   storageDownloadExpiresSeconds: toNumber(process.env.STORAGE_DOWNLOAD_EXPIRES_SECONDS, 10 * 60),

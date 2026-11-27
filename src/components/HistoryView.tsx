@@ -1,17 +1,42 @@
-import React, { useState } from 'react';
-import { Download, Folder, Languages, Search, Trash2, Volume2 } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import {
+  Cloud,
+  Download,
+  Film,
+  Folder,
+  HardDrive,
+  Languages,
+  Music,
+  Play,
+  Search,
+  Trash2,
+  UploadCloud,
+  Volume2,
+} from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export function HistoryView() {
   const {
+    currentUser,
     generations,
     projects,
+    vaultFiles,
+    storageStatus,
     deleteGeneration,
     deleteProject,
     assignGenerationToProject,
+    uploadToCloudVault,
+    getVaultFileUrl,
+    deleteVaultFile,
+    openAuthModal,
     sendToTool,
     language,
   } = useStudio();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [playingUrls, setPlayingUrls] = useState<Record<string, string>>({});
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
@@ -95,6 +120,179 @@ export function HistoryView() {
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Cloud Media Vault (Cloudflare R2 / Large Video & Audio Storage) */}
+      <section className="bg-[#161A23] border border-[#262C3D] rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-indigo-400" />
+              {language === 'km'
+                ? 'ឃ្លាំងឯកសារពពក (Cloudflare R2 Video & Audio)'
+                : 'Cloud Media Vault (R2 Large Video & Audio)'}
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {storageStatus?.r2Configured
+                ? `Connected to Cloudflare R2 bucket (${storageStatus.bucket || 'R2'}) · Up to ${Math.round(storageStatus.maxFileSizeBytes / (1024 * 1024))} MB`
+                : 'Preview Local Vault active (up to 50 MB). Add R2_* keys in Secrets for 500 MB direct Cloudflare R2 uploads.'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 border ${
+                storageStatus?.r2Configured
+                  ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#0F1219] border-[#262C3D] text-slate-300'
+              }`}
+            >
+              <HardDrive className="w-3 h-3" />
+              {storageStatus?.r2Configured ? 'Cloudflare R2' : 'Local Fallback'}
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*,audio/*,image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                if (!currentUser) {
+                  openAuthModal('login');
+                  return;
+                }
+                setUploadError(null);
+                setUploadProgress(1);
+                try {
+                  const uploaded = await uploadToCloudVault(file, (pct) => setUploadProgress(pct));
+                  if (uploaded.playbackUrl) {
+                    setPlayingUrls((prev) => ({ ...prev, [uploaded.id]: uploaded.playbackUrl! }));
+                  }
+                } catch (err) {
+                  setUploadError(err instanceof Error ? err.message : 'Upload failed.');
+                } finally {
+                  setTimeout(() => setUploadProgress(null), 600);
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentUser) {
+                  openAuthModal('login');
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
+              disabled={uploadProgress !== null}
+              className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-50 text-xs font-medium text-white inline-flex items-center gap-1.5"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              {uploadProgress !== null
+                ? `Uploading ${uploadProgress}%`
+                : language === 'km'
+                ? 'ផ្ទុកឡើង Video / Audio'
+                : 'Upload Video / Audio'}
+            </button>
+          </div>
+        </div>
+
+        {uploadProgress !== null && (
+          <div className="h-1.5 w-full rounded-full bg-[#0F1219] overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-indigo-500 to-blue-500 transition-all"
+              style={{ width: `${uploadProgress}%` }}
+            />
+          </div>
+        )}
+
+        {uploadError && (
+          <div className="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+            {uploadError}
+          </div>
+        )}
+
+        {vaultFiles.length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-[#262C3D] rounded-lg">
+            {language === 'km'
+              ? 'មិនទាន់មានឯកសារវីដេអូ ឬសំឡេងក្នុង Cloud Vault នៅឡើយទេ។'
+              : 'No large video or audio assets uploaded to Cloud Vault yet.'}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {vaultFiles.map((vf) => {
+              const activeSrc = playingUrls[vf.id] || vf.playbackUrl;
+              const sizeMb = (vf.sizeBytes / (1024 * 1024)).toFixed(2);
+              const isVideo = vf.contentType.startsWith('video/');
+              const isAudio = vf.contentType.startsWith('audio/');
+              return (
+                <div
+                  key={vf.id}
+                  className="bg-[#0F1219] border border-[#262C3D] rounded-xl p-4 flex flex-col gap-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-[#161A23] border border-[#262C3D] flex items-center justify-center text-indigo-400 shrink-0">
+                        {isVideo ? <Film className="w-4 h-4" /> : <Music className="w-4 h-4" />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-white truncate">{vf.fileName}</div>
+                        <div className="text-xs text-slate-400 font-mono-tabular">
+                          {vf.contentType} · {sizeMb} MB · {vf.storageBackend.toUpperCase()}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const url = await getVaultFileUrl(vf.id, false);
+                          setPlayingUrls((prev) => ({ ...prev, [vf.id]: url }));
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#161A23] border border-[#262C3D] hover:border-indigo-500 text-xs text-indigo-300 inline-flex items-center gap-1"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Stream
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const url = await getVaultFileUrl(vf.id, true);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = vf.fileName;
+                          a.click();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#161A23] border border-[#262C3D] hover:border-indigo-500 text-xs text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteVaultFile(vf.id)}
+                        aria-label="Delete vault file"
+                        className="p-2 rounded-lg bg-[#161A23] border border-[#262C3D] hover:border-rose-500 text-slate-400 hover:text-rose-400"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  {activeSrc && isVideo && (
+                    <video
+                      controls
+                      src={activeSrc}
+                      className="max-h-56 w-auto rounded-lg border border-[#262C3D]"
+                    />
+                  )}
+                  {activeSrc && isAudio && <audio controls src={activeSrc} className="w-full max-w-md" />}
                 </div>
               );
             })}

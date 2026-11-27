@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
+  CheckCircle2,
+  Copy,
   Cpu,
   Film,
   FolderPlus,
@@ -9,6 +11,8 @@ import {
   MessageSquare,
   Mic,
   Plus,
+  QrCode,
+  RefreshCw,
   ShieldCheck,
   Volume2,
   X,
@@ -16,7 +20,7 @@ import {
 import { useStudio } from '../context/StudioContext';
 import { t } from '../lib/i18n';
 import { SAMPLE_MEDIA_ASSETS } from '../lib/studioDefaults';
-import { PersonaType, ToolCategoryId } from '../types/studio';
+import { PaymentOrder, PersonaType, ToolCategoryId } from '../types/studio';
 
 const QUICK_TOOLS: Array<{
   id: ToolCategoryId;
@@ -48,6 +52,8 @@ export function HomeView() {
     updateProfileFields,
     createProject,
     submitPaymentOrder,
+    createKhqrCheckout,
+    pollPaymentStatus,
   } = useStudio();
 
   const dict = t(language);
@@ -62,7 +68,29 @@ export function HomeView() {
   >(null);
   const [payMethod, setPayMethod] = useState<'aba_khqr' | 'telegram_stars' | 'card'>('aba_khqr');
   const [payRef, setPayRef] = useState('');
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  const [khqrOrder, setKhqrOrder] = useState<PaymentOrder | null>(null);
+  const [khqrCopied, setKhqrCopied] = useState(false);
   const [paySuccess, setPaySuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!khqrOrder || khqrOrder.status !== 'pending') return;
+    const timer = window.setInterval(async () => {
+      const updated = await pollPaymentStatus(khqrOrder.id);
+      if (updated) {
+        setKhqrOrder(updated);
+        if (updated.status === 'approved') {
+          setPaySuccess(
+            language === 'km'
+              ? `ការទូទាត់ KHQR ជោគជ័យ! +${updated.creditsAdded} Credits ត្រូវបានបញ្ចូលដោយស្វ័យប្រវត្តិ។`
+              : `KHQR payment confirmed! +${updated.creditsAdded} Credits added automatically.`
+          );
+        }
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [khqrOrder, pollPaymentStatus, language]);
 
   const activePersona: PersonaType = userProfile?.persona || 'general';
 
@@ -98,42 +126,56 @@ export function HomeView() {
 
   const handleOrderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!upgradeTarget) return;
+    if (!upgradeTarget || payBusy) return;
     if (!currentUser) {
       openAuthModal('login');
       return;
     }
 
-    let amountUsd = 0;
-    let creditsAdded = 0;
-    if (upgradeTarget === 'credits_500') {
-      amountUsd = 5;
-      creditsAdded = 500;
-    } else if (upgradeTarget === 'credits_2000') {
-      amountUsd = 15;
-      creditsAdded = 2000;
-    } else {
-      const planObj = plans.find((p) => p.id === upgradeTarget);
-      if (!planObj) return;
-      amountUsd = planObj.monthlyPriceUsd;
-      creditsAdded = planObj.monthlyCredits;
-    }
+    setPayError(null);
+    setPayBusy(true);
+    try {
+      if (payMethod === 'aba_khqr') {
+        const { order } = await createKhqrCheckout(upgradeTarget);
+        setKhqrOrder(order);
+        return;
+      }
 
-    await submitPaymentOrder({
-      planId: upgradeTarget,
-      amountUsd,
-      creditsAdded,
-      paymentMethod: payMethod,
-      referenceCode: payRef || undefined,
-    });
-    setUpgradeTarget(null);
-    setPayRef('');
-    setPaySuccess(
-      language === 'km'
-        ? 'សំណើបញ្ជាទិញត្រូវបានផ្ញើទៅ Admin ដើម្បីអនុម័ត។'
-        : 'Order submitted for Admin verification.'
-    );
-    setTimeout(() => setPaySuccess(null), 5000);
+      let amountUsd = 0;
+      let creditsAdded = 0;
+      if (upgradeTarget === 'credits_500') {
+        amountUsd = 5;
+        creditsAdded = 500;
+      } else if (upgradeTarget === 'credits_2000') {
+        amountUsd = 15;
+        creditsAdded = 2000;
+      } else {
+        const planObj = plans.find((p) => p.id === upgradeTarget);
+        if (!planObj) return;
+        amountUsd = planObj.monthlyPriceUsd;
+        creditsAdded = planObj.monthlyCredits;
+      }
+
+      await submitPaymentOrder({
+        planId: upgradeTarget,
+        amountUsd,
+        creditsAdded,
+        paymentMethod: payMethod,
+        referenceCode: payRef || undefined,
+      });
+      setUpgradeTarget(null);
+      setPayRef('');
+      setPaySuccess(
+        language === 'km'
+          ? 'សំណើបញ្ជាទិញត្រូវបានផ្ញើទៅ Admin ដើម្បីអនុម័ត។'
+          : 'Order submitted for Admin verification.'
+      );
+      setTimeout(() => setPaySuccess(null), 5000);
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message : 'Unable to process checkout.');
+    } finally {
+      setPayBusy(false);
+    }
   };
 
   return (
@@ -676,13 +718,10 @@ export function HomeView() {
         </div>
       )}
 
-      {/* Upgrade Payment Modal */}
+      {/* Upgrade / KHQR Automated Checkout Modal */}
       {upgradeTarget && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleOrderSubmit}
-            className="w-full max-w-md bg-[#161A23] border border-[#262C3D] rounded-2xl p-6 space-y-4"
-          >
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#161A23] border border-[#262C3D] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-white">
                 {upgradeTarget === 'credits_500'
@@ -693,53 +732,162 @@ export function HomeView() {
               </h3>
               <button
                 type="button"
-                onClick={() => setUpgradeTarget(null)}
+                onClick={() => {
+                  setUpgradeTarget(null);
+                  setKhqrOrder(null);
+                  setPayError(null);
+                }}
                 className="text-slate-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300">Payment Method</label>
-              <select
-                value={payMethod}
-                onChange={(e) =>
-                  setPayMethod(e.target.value as 'aba_khqr' | 'telegram_stars' | 'card')
-                }
-                className="w-full bg-[#0B0D12] border border-[#262C3D] rounded-lg px-3 py-2.5 text-sm text-white"
-              >
-                <option value="aba_khqr">ABA KHQR</option>
-                <option value="telegram_stars">Telegram Stars</option>
-                <option value="card">Visa / Mastercard</option>
-              </select>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300">
-                Transaction Reference (Optional)
-              </label>
-              <input
-                value={payRef}
-                onChange={(e) => setPayRef(e.target.value)}
-                placeholder="e.g., KHQR-892104"
-                className="w-full bg-[#0B0D12] border border-[#262C3D] rounded-lg px-3 py-2.5 text-sm text-white"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setUpgradeTarget(null)}
-                className="px-4 py-2 rounded-lg bg-[#0F1219] border border-[#262C3D] text-xs text-slate-300"
-              >
-                {dict.cta.cancel}
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 text-xs font-medium text-white"
-              >
-                Submit Payment Order
-              </button>
-            </div>
-          </form>
+
+            {khqrOrder ? (
+              <div className="space-y-4">
+                <div className="bg-[#0F1219] border border-[#262C3D] rounded-xl p-4 flex flex-col items-center gap-3 text-center">
+                  <div className="w-full flex items-center justify-between text-xs">
+                    <span className="font-semibold text-rose-400 inline-flex items-center gap-1.5">
+                      <QrCode className="w-4 h-4" />
+                      BAKONG KHQR
+                    </span>
+                    <span className="font-mono-tabular text-white font-semibold">
+                      ${khqrOrder.amountUsd.toFixed(2)} · {(khqrOrder.amountKhr || 0).toLocaleString()} ៛
+                    </span>
+                  </div>
+
+                  {khqrOrder.khqrQrSvg && (
+                    <div className="bg-white p-2.5 rounded-xl">
+                      <img
+                        src={`data:image/svg+xml;utf8,${encodeURIComponent(khqrOrder.khqrQrSvg)}`}
+                        alt="KHQR Payment QR Code"
+                        className="w-48 h-48"
+                      />
+                    </div>
+                  )}
+
+                  <div className="w-full space-y-1 text-[11px] text-slate-400 font-mono-tabular">
+                    <div>Ref: {khqrOrder.referenceCode}</div>
+                    {khqrOrder.khqrMd5 && (
+                      <div className="truncate">MD5: {khqrOrder.khqrMd5}</div>
+                    )}
+                  </div>
+
+                  {khqrOrder.status === 'approved' ? (
+                    <div className="w-full px-3 py-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-300 inline-flex items-center justify-center gap-2">
+                      <CheckCircle2 className="w-4 h-4" />
+                      {language === 'km'
+                        ? `បានទូទាត់ជោគជ័យ (+${khqrOrder.creditsAdded} cr)`
+                        : `Paid via KHQR Webhook (+${khqrOrder.creditsAdded} cr)`}
+                    </div>
+                  ) : (
+                    <div className="w-full px-3 py-2 rounded-lg bg-indigo-950/40 border border-indigo-500/30 text-[11px] text-indigo-200 inline-flex items-center justify-center gap-2">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      {language === 'km'
+                        ? 'កំពុងរង់ចាំការបញ្ជាក់ស្វ័យប្រវត្តិពី KHQR Webhook...'
+                        : 'Waiting for automated KHQR webhook confirmation...'}
+                    </div>
+                  )}
+                </div>
+
+                {khqrOrder.khqrString && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(khqrOrder.khqrString || '');
+                      setKhqrCopied(true);
+                      setTimeout(() => setKhqrCopied(false), 2000);
+                    }}
+                    className="w-full py-2 px-3 rounded-lg bg-[#0F1219] border border-[#262C3D] hover:border-indigo-500 text-xs text-slate-200 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {khqrCopied ? 'Copied KHQR Payload' : 'Copy KHQR EMVCo String'}
+                  </button>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const refreshed = await pollPaymentStatus(khqrOrder.id);
+                      if (refreshed) setKhqrOrder(refreshed);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#0F1219] border border-[#262C3D] text-xs text-slate-200"
+                  >
+                    Check Status
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpgradeTarget(null);
+                      setKhqrOrder(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-xs font-medium text-white"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleOrderSubmit} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-300">Payment Method</label>
+                  <select
+                    value={payMethod}
+                    onChange={(e) =>
+                      setPayMethod(e.target.value as 'aba_khqr' | 'telegram_stars' | 'card')
+                    }
+                    className="w-full bg-[#0B0D12] border border-[#262C3D] rounded-lg px-3 py-2.5 text-sm text-white"
+                  >
+                    <option value="aba_khqr">ABA / Bakong KHQR (Auto Webhook)</option>
+                    <option value="telegram_stars">Telegram Stars</option>
+                    <option value="card">Visa / Mastercard</option>
+                  </select>
+                </div>
+                {payMethod !== 'aba_khqr' && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-300">
+                      Transaction Reference (Optional)
+                    </label>
+                    <input
+                      value={payRef}
+                      onChange={(e) => setPayRef(e.target.value)}
+                      placeholder="e.g., TXN-892104"
+                      className="w-full bg-[#0B0D12] border border-[#262C3D] rounded-lg px-3 py-2.5 text-sm text-white"
+                    />
+                  </div>
+                )}
+                {payError && (
+                  <div className="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                    {payError}
+                  </div>
+                )}
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpgradeTarget(null);
+                      setPayError(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#0F1219] border border-[#262C3D] text-xs text-slate-300"
+                  >
+                    {dict.cta.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={payBusy}
+                    className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 disabled:opacity-50 text-xs font-medium text-white"
+                  >
+                    {payBusy
+                      ? 'Generating...'
+                      : payMethod === 'aba_khqr'
+                      ? 'Generate KHQR Code'
+                      : 'Submit Payment Order'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
     </div>

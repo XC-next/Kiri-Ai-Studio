@@ -72,9 +72,11 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
     adminUpdateUser,
     adminSetAdminRole,
     adminReviewPayment,
+    adminSimulateKhqrPayment,
     adminSaveStudioConfig,
     adminCreateCredential,
     adminRevokeCredential,
+    storageStatus,
     deleteGeneration,
     getAuthHeaders,
   } = useStudio();
@@ -797,7 +799,31 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
           {/* 9. PAYMENTS */}
           {section === 'payments' && (
             <div className="space-y-4">
-              <h2 className="text-base font-semibold text-white">Payments & Orders</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-white">Payments & KHQR Webhook</h2>
+                <span
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium border ${
+                    storageStatus?.khqrWebhookConfigured
+                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                      : 'bg-amber-950/50 border-amber-500/40 text-amber-300'
+                  }`}
+                >
+                  {storageStatus?.khqrWebhookConfigured
+                    ? 'KHQR_WEBHOOK_SECRET Active'
+                    : 'Set KHQR_WEBHOOK_SECRET in Secrets for Live Bank Callbacks'}
+                </span>
+              </div>
+
+              <div className="bg-[#0F1219] border border-[#262C3D] rounded-lg p-3.5 text-xs space-y-1">
+                <div className="text-slate-300 font-medium">
+                  Webhook URL: <span className="font-mono-tabular text-indigo-300">POST /api/webhooks/khqr</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Verifies HMAC-SHA256 (<span className="font-mono-tabular">X-KHQR-Signature</span> +{' '}
+                  <span className="font-mono-tabular">X-KHQR-Timestamp</span>), matches MD5/reference, and prevents duplicate crediting.
+                </div>
+              </div>
+
               {adminPayments.length === 0 ? (
                 <p className="text-xs text-slate-500">No payment orders submitted yet.</p>
               ) : (
@@ -814,11 +840,24 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                         <div className="text-xs text-slate-400 font-mono-tabular">
                           ${order.amountUsd} · +{order.creditsAdded} cr · {order.paymentMethod} ·{' '}
                           {order.referenceCode || order.id}
+                          {order.gatewayTxId ? ` · tx:${order.gatewayTxId}` : ''}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {order.status === 'pending' ? (
                           <>
+                            {order.paymentMethod === 'aba_khqr' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await adminSimulateKhqrPayment(order);
+                                  notifySaved('Simulated KHQR webhook settlement');
+                                }}
+                                className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                              >
+                                Simulate KHQR Paid
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => adminReviewPayment(order, 'approved')}
@@ -841,6 +880,7 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                             }`}
                           >
                             {order.status}
+                            {order.settlementSource ? ` (${order.settlementSource})` : ''}
                           </span>
                         )}
                       </div>

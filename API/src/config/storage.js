@@ -9,7 +9,12 @@ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const path = require('node:path');
 const { env } = require('./environment');
 
-const configured = Boolean(env.storageBucket && env.storageRegion);
+const configured = Boolean(
+  env.storageBucket &&
+  env.storageRegion &&
+  env.storageAccessKeyId &&
+  env.storageSecretAccessKey
+);
 const credentials = env.storageAccessKeyId && env.storageSecretAccessKey
   ? { accessKeyId: env.storageAccessKeyId, secretAccessKey: env.storageSecretAccessKey }
   : undefined;
@@ -25,7 +30,7 @@ const client = configured
 
 const assertConfigured = () => {
   if (!client) {
-    throw new Error('Object storage is not configured. Add S3_BUCKET and S3_REGION to .env.');
+    throw new Error('Object storage is not configured. Add R2_* or S3_* credentials to Secrets.');
   }
 };
 
@@ -48,18 +53,41 @@ const createUploadUrl = async ({ objectKey, contentType }) => {
   return getSignedUrl(client, command, { expiresIn: env.storageUploadExpiresSeconds });
 };
 
+const putObjectBuffer = async ({ objectKey, body, contentType }) => {
+  assertConfigured();
+  return client.send(new PutObjectCommand({
+    Bucket: env.storageBucket,
+    Key: objectKey,
+    Body: body,
+    ContentType: contentType,
+  }));
+};
+
 const headObject = async (objectKey) => {
   assertConfigured();
   return client.send(new HeadObjectCommand({ Bucket: env.storageBucket, Key: objectKey }));
 };
 
-const createDownloadUrl = async ({ objectKey, fileName, contentType }) => {
+const getObjectBuffer = async (objectKey) => {
   assertConfigured();
+  const res = await client.send(new GetObjectCommand({ Bucket: env.storageBucket, Key: objectKey }));
+  if (!res.Body) throw new Error('Empty object stream.');
+  const bytes = await res.Body.transformToByteArray();
+  return {
+    buffer: Buffer.from(bytes),
+    contentType: res.ContentType || 'application/octet-stream',
+  };
+};
+
+const createDownloadUrl = async ({ objectKey, fileName, contentType, inline = false }) => {
+  assertConfigured();
+  const disposition = inline ? 'inline' : 'attachment';
+  const safeName = String(fileName || 'file').replace(/["\r\n]/g, '');
   const command = new GetObjectCommand({
     Bucket: env.storageBucket,
     Key: objectKey,
     ResponseContentType: contentType,
-    ResponseContentDisposition: `attachment; filename="${fileName.replace(/["\r\n]/g, '')}"`,
+    ResponseContentDisposition: `${disposition}; filename="${safeName}"`,
   });
   return getSignedUrl(client, command, { expiresIn: env.storageDownloadExpiresSeconds });
 };
@@ -73,7 +101,9 @@ module.exports = {
   configured,
   buildObjectKey,
   createUploadUrl,
+  putObjectBuffer,
   headObject,
+  getObjectBuffer,
   createDownloadUrl,
   deleteObject,
 };

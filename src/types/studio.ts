@@ -120,12 +120,45 @@ export interface PaymentOrder {
   userEmail: string;
   planId: 'pro' | 'business' | 'credits_500' | 'credits_2000';
   amountUsd: number;
+  amountKhr?: number;
   creditsAdded: number;
   paymentMethod: 'aba_khqr' | 'telegram_stars' | 'card';
   status: 'pending' | 'approved' | 'rejected';
   referenceCode?: string;
+  khqrString?: string;
+  khqrMd5?: string;
+  khqrQrSvg?: string;
+  gatewayTxId?: string;
+  paidAt?: string;
+  expiresAt?: string;
+  settlementSource?: 'khqr_webhook' | 'admin_manual' | 'admin_test_webhook';
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface MediaVaultFile {
+  id: string;
+  userId: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  storageBackend: 'r2' | 'local';
+  objectKey: string;
+  status: 'pending' | 'ready' | 'failed';
+  etag?: string;
+  playbackUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudStorageStatus {
+  r2Configured: boolean;
+  backend: 'r2' | 'local-fallback';
+  bucket: string | null;
+  endpointHost: string | null;
+  maxFileSizeBytes: number;
+  allowedMimeTypes: string[];
+  khqrWebhookConfigured: boolean;
 }
 
 export interface StudioModelConfig {

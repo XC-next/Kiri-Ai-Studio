@@ -1,4 +1,4 @@
-const { query } = require('../config/database');
+const { isDatabaseReady, query } = require('../config/database');
 const { generateId } = require('../utils/helpers');
 const { mapMediaFile } = require('../utils/dbMappers');
 
@@ -7,7 +7,14 @@ const mediaFileColumns = `
   status, etag, created_at, updated_at
 `;
 
+const memoryMediaFiles = new Map();
+
 const findByIdForOwner = async (id, ownerId) => {
+  if (!(await isDatabaseReady())) {
+    const item = memoryMediaFiles.get(id);
+    if (!item || item.ownerId !== ownerId || item.status === 'deleted') return null;
+    return item;
+  }
   const result = await query(
     `SELECT ${mediaFileColumns}
      FROM media_files
@@ -18,6 +25,11 @@ const findByIdForOwner = async (id, ownerId) => {
 };
 
 const findAllForOwner = async (ownerId) => {
+  if (!(await isDatabaseReady())) {
+    return Array.from(memoryMediaFiles.values())
+      .filter((f) => f.ownerId === ownerId && f.status !== 'deleted')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
   const result = await query(
     `SELECT ${mediaFileColumns}
      FROM media_files
@@ -29,6 +41,23 @@ const findAllForOwner = async (ownerId) => {
 };
 
 const create = async ({ id = generateId(), ownerId, objectKey, originalName, contentType, sizeBytes }) => {
+  if (!(await isDatabaseReady())) {
+    const nowIso = new Date().toISOString();
+    const record = {
+      id,
+      ownerId,
+      objectKey,
+      originalName,
+      contentType,
+      sizeBytes,
+      status: 'pending',
+      etag: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    memoryMediaFiles.set(id, record);
+    return record;
+  }
   const result = await query(
     `INSERT INTO media_files
       (id, owner_id, object_key, original_name, content_type, size_bytes)
@@ -40,6 +69,19 @@ const create = async ({ id = generateId(), ownerId, objectKey, originalName, con
 };
 
 const markReady = async (id, ownerId, { sizeBytes, etag }) => {
+  if (!(await isDatabaseReady())) {
+    const existing = memoryMediaFiles.get(id);
+    if (!existing || existing.ownerId !== ownerId || existing.status !== 'pending') return null;
+    const updated = {
+      ...existing,
+      status: 'ready',
+      sizeBytes,
+      etag: etag || null,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryMediaFiles.set(id, updated);
+    return updated;
+  }
   const result = await query(
     `UPDATE media_files
      SET status = 'ready', size_bytes = $1, etag = $2, updated_at = now()
@@ -51,6 +93,13 @@ const markReady = async (id, ownerId, { sizeBytes, etag }) => {
 };
 
 const markFailed = async (id, ownerId) => {
+  if (!(await isDatabaseReady())) {
+    const existing = memoryMediaFiles.get(id);
+    if (!existing || existing.ownerId !== ownerId || existing.status !== 'pending') return null;
+    const updated = { ...existing, status: 'failed', updatedAt: new Date().toISOString() };
+    memoryMediaFiles.set(id, updated);
+    return updated;
+  }
   const result = await query(
     `UPDATE media_files
      SET status = 'failed', updated_at = now()
@@ -62,6 +111,13 @@ const markFailed = async (id, ownerId) => {
 };
 
 const markDeleted = async (id, ownerId) => {
+  if (!(await isDatabaseReady())) {
+    const existing = memoryMediaFiles.get(id);
+    if (!existing || existing.ownerId !== ownerId || existing.status === 'deleted') return null;
+    const updated = { ...existing, status: 'deleted', updatedAt: new Date().toISOString() };
+    memoryMediaFiles.set(id, updated);
+    return updated;
+  }
   const result = await query(
     `UPDATE media_files
      SET status = 'deleted', updated_at = now()

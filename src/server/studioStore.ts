@@ -14,6 +14,7 @@ import {
   ChatSession,
   GenerationRecord,
   Language,
+  MediaVaultFile,
   PaymentOrder,
   PersonaType,
   PlanType,
@@ -24,6 +25,7 @@ import {
   StudioProviderConfig,
   UserProfile,
 } from '../types/studio';
+import { buildKhqrPayload, renderKhqrSvg, resolveOrderPackage } from './khqr';
 
 const require = createRequire(import.meta.url);
 const apiDb = require('../../API/src/config/database.js') as {
@@ -45,6 +47,8 @@ interface StudioStateData {
   generations: GenerationRecord[];
   apiLogs: ApiLogRecord[];
   payments: PaymentOrder[];
+  vaultFiles: MediaVaultFile[];
+  processedWebhookTxs: string[];
   credentials: AdminCredential[];
   config: {
     models: StudioModelConfig[];
@@ -63,6 +67,8 @@ const state: StudioStateData = {
   generations: [],
   apiLogs: [],
   payments: [],
+  vaultFiles: [],
+  processedWebhookTxs: [],
   credentials: [],
   config: {
     models: [...DEFAULT_MODELS],
@@ -103,6 +109,8 @@ async function ensurePgTableAndLoad(): Promise<void> {
         if (Array.isArray(loaded.generations)) state.generations = loaded.generations;
         if (Array.isArray(loaded.apiLogs)) state.apiLogs = loaded.apiLogs;
         if (Array.isArray(loaded.payments)) state.payments = loaded.payments;
+        if (Array.isArray(loaded.vaultFiles)) state.vaultFiles = loaded.vaultFiles;
+        if (Array.isArray(loaded.processedWebhookTxs)) state.processedWebhookTxs = loaded.processedWebhookTxs;
         if (Array.isArray(loaded.credentials)) state.credentials = loaded.credentials;
         if (loaded.config) {
           state.config = {
@@ -543,30 +551,289 @@ export async function submitPaymentOrderItem(
   userEmail: string,
   input: {
     planId: PaymentOrder['planId'];
-    amountUsd: number;
-    creditsAdded: number;
     paymentMethod: PaymentOrder['paymentMethod'];
     referenceCode?: string;
   }
 ): Promise<PaymentOrder> {
   await ensurePgTableAndLoad();
+  const pkg = resolveOrderPackage(input.planId, state.config.plans);
+  if (!pkg) {
+    throw new Error('Invalid subscription plan or credit pack.');
+  }
   const now = new Date().toISOString();
   const order: PaymentOrder = {
     id: makeId('pay'),
     userId: uid,
     userEmail,
     planId: input.planId,
-    amountUsd: input.amountUsd,
-    creditsAdded: input.creditsAdded,
+    amountUsd: pkg.amountUsd,
+    amountKhr: Math.round(pkg.amountUsd * 4100),
+    creditsAdded: pkg.creditsAdded,
     paymentMethod: input.paymentMethod,
     status: 'pending',
-    referenceCode: (input.referenceCode || `KHQR-${Date.now().toString().slice(-6)}`).slice(0, 80),
+    referenceCode: (input.referenceCode || `KIRI-${Date.now().toString().slice(-6)}`).slice(0, 80),
     createdAt: now,
     updatedAt: now,
   };
   state.payments.unshift(order);
   await persistPgState();
   return order;
+}
+
+export async function createKhqrCheckoutOrder(
+  uid: string,
+  userEmail: string,
+  planId: PaymentOrder['planId']
+): Promise<PaymentOrder> {
+  await ensurePgTableAndLoad();
+  const pkg = resolveOrderPackage(planId, state.config.plans);
+  if (!pkg) {
+    throw new Error('Invalid subscription plan or credit pack.');
+  }
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const expiresAt = new Date(nowDate.getTime() + 15 * 60 * 1000).toISOString();
+  const referenceCode = `KHQR-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const { khqrString, khqrMd5, amountKhr } = buildKhqrPayload({
+    referenceCode,
+    amountUsd: pkg.amountUsd,
+    billLabel: pkg.label,
+  });
+  const khqrQrSvg = await renderKhqrSvg(khqrString);
+
+  const order: PaymentOrder = {
+    id: makeId('pay'),
+    userId: uid,
+    userEmail,
+    planId,
+    amountUsd: pkg.amountUsd,
+    amountKhr,
+    creditsAdded: pkg.creditsAdded,
+    paymentMethod: 'aba_khqr',
+    status: 'pending',
+    referenceCode,
+    khqrString,
+    khqrMd5,
+    khqrQrSvg,
+    expiresAt,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  state.payments.unshift(order);
+  await persistPgState();
+  return order;
+}
+
+export async function getPaymentOrderForUser(
+  uid: string,
+  isAdmin: boolean,
+  orderId: string
+): Promise<{ order: PaymentOrder; credits: number; plan: PlanType } | null> {
+  await ensurePgTableAndLoad();
+  const order = state.payments.find(
+    (p) => p.id === orderId && (p.userId === uid || isAdmin)
+  );
+  if (!order) return null;
+  const extra = state.profiles[order.userId];
+  return {
+    order,
+    credits: extra?.credits ?? 0,
+    plan: extra?.plan ?? 'free',
+  };
+}
+
+export async function settleKhqrOrderWebhook(input: {
+  orderId?: string;
+  referenceCode?: string;
+  khqrMd5?: string;
+  transactionId?: string;
+  amountUsd?: number;
+  amountKhr?: number;
+  currency?: string;
+  status?: string;
+  paidAt?: string;
+  source?: 'khqr_webhook' | 'admin_test_webhook';
+}): Promise<{
+  ok: boolean;
+  statusCode: number;
+  idempotent?: boolean;
+  order?: PaymentOrder;
+  error?: string;
+}> {
+  await ensurePgTableAndLoad();
+
+  const normalizedStatus = String(input.status || 'PAID').toUpperCase();
+  if (normalizedStatus !== 'PAID' && normalizedStatus !== 'SUCCESS' && normalizedStatus !== 'COMPLETED') {
+    if (normalizedStatus === 'FAILED' || normalizedStatus === 'CANCELLED' || normalizedStatus === 'EXPIRED') {
+      const target = state.payments.find(
+        (p) =>
+          (input.orderId && p.id === input.orderId) ||
+          (input.khqrMd5 && p.khqrMd5 === input.khqrMd5) ||
+          (input.referenceCode && p.referenceCode === input.referenceCode)
+      );
+      if (target && target.status === 'pending') {
+        target.status = 'rejected';
+        target.updatedAt = new Date().toISOString();
+        await persistPgState();
+      }
+      return { ok: true, statusCode: 200, order: target };
+    }
+    return { ok: false, statusCode: 400, error: 'Unsupported KHQR webhook payment status.' };
+  }
+
+  const order = state.payments.find(
+    (p) =>
+      (input.orderId && p.id === input.orderId) ||
+      (input.khqrMd5 && p.khqrMd5 === input.khqrMd5) ||
+      (input.referenceCode && p.referenceCode === input.referenceCode)
+  );
+  if (!order) {
+    return { ok: false, statusCode: 404, error: 'Matching KHQR order not found.' };
+  }
+
+  const txId = String(input.transactionId || `tx_${Date.now()}`).slice(0, 120);
+  if (order.status === 'approved' || state.processedWebhookTxs.includes(txId)) {
+    return { ok: true, statusCode: 200, idempotent: true, order };
+  }
+  if (order.status === 'rejected') {
+    return { ok: false, statusCode: 409, error: 'Order was already cancelled or rejected.' };
+  }
+
+  // Validate settled amount matches order amount
+  const currency = String(input.currency || 'USD').toUpperCase();
+  if (currency === 'KHR' && typeof input.amountKhr === 'number') {
+    const expectedKhr = order.amountKhr || Math.round(order.amountUsd * 4100);
+    if (input.amountKhr < expectedKhr - 100) {
+      return { ok: false, statusCode: 400, error: 'Settled KHR amount is below order total.' };
+    }
+  } else if (typeof input.amountUsd === 'number') {
+    if (input.amountUsd < order.amountUsd - 0.01) {
+      return { ok: false, statusCode: 400, error: 'Settled USD amount is below order total.' };
+    }
+  } else if (input.source !== 'admin_test_webhook') {
+    return { ok: false, statusCode: 400, error: 'Missing settled payment amount in webhook payload.' };
+  }
+
+  const now = new Date().toISOString();
+  order.status = 'approved';
+  order.gatewayTxId = txId;
+  order.paidAt = input.paidAt || now;
+  order.settlementSource = input.source || 'khqr_webhook';
+  order.updatedAt = now;
+
+  state.processedWebhookTxs.unshift(txId);
+  if (state.processedWebhookTxs.length > 500) {
+    state.processedWebhookTxs = state.processedWebhookTxs.slice(0, 500);
+  }
+
+  const apiUser = await apiUserModel.findById(order.userId);
+  if (apiUser) {
+    await getOrCreateProfile(apiUser);
+    const extra = state.profiles[order.userId];
+    extra.credits += order.creditsAdded;
+    if (order.planId === 'pro' || order.planId === 'business') {
+      extra.plan = order.planId;
+    }
+    extra.updatedAt = now;
+  }
+
+  state.apiLogs.unshift({
+    id: makeId('log'),
+    userId: order.userId,
+    provider: 'Bakong KHQR Webhook',
+    model: order.planId,
+    endpoint: '/api/webhooks/khqr',
+    category: 'payment',
+    statusCode: 200,
+    status: 'success',
+    latencyMs: 12,
+    creditsUsed: 0,
+    createdAt: now,
+  });
+
+  await persistPgState();
+  return { ok: true, statusCode: 200, idempotent: false, order };
+}
+
+export async function listMediaVaultItems(uid: string): Promise<MediaVaultFile[]> {
+  await ensurePgTableAndLoad();
+  return state.vaultFiles.filter((f) => f.userId === uid && f.status !== 'failed');
+}
+
+export async function createMediaVaultItem(
+  uid: string,
+  input: {
+    id: string;
+    fileName: string;
+    contentType: string;
+    sizeBytes: number;
+    storageBackend: 'r2' | 'local';
+    objectKey: string;
+  }
+): Promise<MediaVaultFile> {
+  await ensurePgTableAndLoad();
+  const now = new Date().toISOString();
+  const item: MediaVaultFile = {
+    id: input.id,
+    userId: uid,
+    fileName: input.fileName.slice(0, 255),
+    contentType: input.contentType.slice(0, 128),
+    sizeBytes: Math.max(1, Math.round(input.sizeBytes)),
+    storageBackend: input.storageBackend,
+    objectKey: input.objectKey,
+    status: 'pending',
+    createdAt: now,
+    updatedAt: now,
+  };
+  state.vaultFiles.unshift(item);
+  await persistPgState();
+  return item;
+}
+
+export async function getMediaVaultItemForUser(
+  uid: string,
+  fileId: string,
+  isAdmin = false
+): Promise<MediaVaultFile | null> {
+  await ensurePgTableAndLoad();
+  return (
+    state.vaultFiles.find(
+      (f) => f.id === fileId && (f.userId === uid || isAdmin)
+    ) || null
+  );
+}
+
+export async function markMediaVaultItemReady(
+  uid: string,
+  fileId: string,
+  updates: { sizeBytes?: number; etag?: string; playbackUrl?: string }
+): Promise<MediaVaultFile | null> {
+  await ensurePgTableAndLoad();
+  const item = state.vaultFiles.find((f) => f.id === fileId && f.userId === uid);
+  if (!item) return null;
+  item.status = 'ready';
+  if (updates.sizeBytes !== undefined) item.sizeBytes = updates.sizeBytes;
+  if (updates.etag !== undefined) item.etag = updates.etag;
+  if (updates.playbackUrl !== undefined) item.playbackUrl = updates.playbackUrl;
+  item.updatedAt = new Date().toISOString();
+  await persistPgState();
+  return item;
+}
+
+export async function deleteMediaVaultItem(
+  uid: string,
+  fileId: string,
+  isAdmin = false
+): Promise<MediaVaultFile | null> {
+  await ensurePgTableAndLoad();
+  const idx = state.vaultFiles.findIndex(
+    (f) => f.id === fileId && (f.userId === uid || isAdmin)
+  );
+  if (idx === -1) return null;
+  const [removed] = state.vaultFiles.splice(idx, 1);
+  await persistPgState();
+  return removed;
 }
 
 export async function claimAdminAccess(uid: string, passcode: string): Promise<{ ok: boolean; error?: string }> {
@@ -648,9 +915,13 @@ export async function adminReviewPaymentOrder(
   await ensurePgTableAndLoad();
   const order = state.payments.find((p) => p.id === orderId);
   if (!order) return null;
+  const wasApproved = order.status === 'approved';
   order.status = decision;
+  if (decision === 'approved' && !order.settlementSource) {
+    order.settlementSource = 'admin_manual';
+  }
   order.updatedAt = new Date().toISOString();
-  if (decision === 'approved') {
+  if (decision === 'approved' && !wasApproved) {
     const apiUser = await apiUserModel.findById(order.userId);
     if (apiUser) {
       await getOrCreateProfile(apiUser);
