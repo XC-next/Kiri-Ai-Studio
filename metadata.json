@@ -1,0 +1,6 @@
+{
+  "name": "Kiri AI Studio",
+  "description": "Full AI Creation Platform & Telegram Mini App for content creators, small businesses, and everyday users — featuring AI Chat, Image, Voice, TTS, Translation, Video, API Tools, and Admin Console.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

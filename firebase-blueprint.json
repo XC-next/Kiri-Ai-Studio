@@ -1,0 +1,222 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrator registry entry granting platform management access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile, persona, credits balance, and subscription tier.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 64 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "persona": { "type": "string", "enum": ["tiktok", "youtube", "business", "general"] },
+        "preferredLang": { "type": "string", "enum": ["km", "en"] },
+        "telegramId": { "type": "string", "maxLength": 64 },
+        "telegramUsername": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "business"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "credits": { "type": "integer" },
+        "totalGenerations": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "persona", "preferredLang", "role", "plan", "status", "credits", "totalGenerations", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Creative workspace project grouping chats, images, voices, translations, and videos.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["tiktok", "youtube", "business", "general"] },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "itemCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "category", "status", "itemCount", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "AI Chat conversation thread header.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["assistant", "code", "document", "khmer"] },
+        "messageCount": { "type": "integer" },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "model", "mode", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message in an AI Chat conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 30000 },
+        "model": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "userId", "role", "content", "createdAt"]
+    },
+    "GenerationRecord": {
+      "title": "GenerationRecord",
+      "description": "Saved AI generation record across image, voice, tts, translation, and video tools.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["image", "voice", "tts", "translation", "video", "chat"] },
+        "toolType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "outputText": { "type": "string", "maxLength": 40000 },
+        "mediaUrl": { "type": "string", "maxLength": 120000 },
+        "aspectRatio": { "type": "string", "maxLength": 16 },
+        "languagePair": { "type": "string", "maxLength": 64 },
+        "creditsUsed": { "type": "integer" },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "category", "toolType", "model", "prompt", "creditsUsed", "status", "createdAt"]
+    },
+    "ApiLog": {
+      "title": "ApiLog",
+      "description": "API request and error telemetry log entry for monitoring.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "endpoint": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "statusCode": { "type": "integer" },
+        "status": { "type": "string", "enum": ["success", "error"] },
+        "latencyMs": { "type": "integer" },
+        "creditsUsed": { "type": "integer" },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "provider", "model", "endpoint", "category", "statusCode", "status", "latencyMs", "creditsUsed", "createdAt"]
+    },
+    "PaymentOrder": {
+      "title": "PaymentOrder",
+      "description": "Subscription or credit pack purchase order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "planId": { "type": "string", "enum": ["pro", "business", "credits_500", "credits_2000"] },
+        "amountUsd": { "type": "number" },
+        "creditsAdded": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["aba_khqr", "telegram_stars", "card"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "referenceCode": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "planId", "amountUsd", "creditsAdded", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "StudioConfig": {
+      "title": "StudioConfig",
+      "description": "Platform configuration for AI models, providers, subscription plans, and global settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["models", "providers", "plans", "settings"] },
+        "items": { "type": "array" },
+        "settingsMap": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "updatedAt"]
+    },
+    "AdminCredential": {
+      "title": "AdminCredential",
+      "description": "Admin-only scoped webhook/provider credential metadata (never stores raw private runtime secrets).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "maskedPrefix": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "label", "provider", "maskedPrefix", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administrator role registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User accounts, personas, credit balances, and settings."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "User workspace projects."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "AI Chat conversation threads."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside an AI Chat thread."
+    },
+    "/generations/{generationId}": {
+      "schema": { "$ref": "#/entities/GenerationRecord" },
+      "description": "Generated AI assets and history."
+    },
+    "/api_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ApiLog" },
+      "description": "API request and error monitoring logs."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentOrder" },
+      "description": "Subscription and credit purchase orders."
+    },
+    "/studio_config/{configId}": {
+      "schema": { "$ref": "#/entities/StudioConfig" },
+      "description": "Studio model catalog, providers, pricing plans, and global platform settings."
+    },
+    "/admin_credentials/{credId}": {
+      "schema": { "$ref": "#/entities/AdminCredential" },
+      "description": "Admin-only provider & webhook credential registry."
+    }
+  }
+}
